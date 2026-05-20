@@ -10,6 +10,7 @@ import boto3
 from botocore.config import Config as BotocoreConfig
 from botocore.exceptions import ClientError
 
+from bedrock_agentcore._utils.boto_errors import handle_boto_errors
 from bedrock_agentcore._utils.namespace import build_namespace_params, resolve_namespace_prefix_deprecation
 from bedrock_agentcore._utils.snake_case import accept_snake_case_kwargs
 
@@ -438,6 +439,7 @@ class MemorySessionManager:
         logger.info("Completed full conversation turn with LLM")
         return event
 
+    @handle_boto_errors("Error storing turn")
     def add_turns(
         self,
         actor_id: str,
@@ -519,14 +521,11 @@ class MemorySessionManager:
         if metadata:
             params["metadata"] = metadata
 
-        try:
-            response = self._data_plane_client.create_event(**params)
-            logger.info("     ✅ Turn stored successfully with Event ID: %s", response.get("eventId"))
-            return Event(response["event"])
-        except ClientError as e:
-            logger.error("     ❌ Error storing turn: %s", e)
-            raise
+        response = self._data_plane_client.create_event(**params)
+        logger.info("     ✅ Turn stored successfully with Event ID: %s", response.get("eventId"))
+        return Event(response["event"])
 
+    @handle_boto_errors("Failed to fork conversation")
     def fork_conversation(
         self,
         actor_id: str,
@@ -538,25 +537,21 @@ class MemorySessionManager:
         event_timestamp: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """Fork a conversation from a specific event to create a new branch."""
-        try:
-            branch = {"rootEventId": root_event_id, "name": branch_name}
+        branch = {"rootEventId": root_event_id, "name": branch_name}
 
-            event = self.add_turns(
-                actor_id=actor_id,
-                session_id=session_id,
-                messages=messages,
-                event_timestamp=event_timestamp,
-                branch=branch,
-                metadata=metadata,
-            )
+        event = self.add_turns(
+            actor_id=actor_id,
+            session_id=session_id,
+            messages=messages,
+            event_timestamp=event_timestamp,
+            branch=branch,
+            metadata=metadata,
+        )
 
-            logger.info("Created branch '%s' from event %s", branch_name, root_event_id)
-            return event
+        logger.info("Created branch '%s' from event %s", branch_name, root_event_id)
+        return event
 
-        except ClientError as e:
-            logger.error("Failed to fork conversation: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to list events")
     def list_events(
         self,
         actor_id: str,
@@ -637,65 +632,61 @@ class MemorySessionManager:
             )
             ```
         """
-        try:
-            all_events: List[Event] = []
-            next_token = None
-            max_iterations = 1000  # Safety limit to prevent infinite loops
+        all_events: List[Event] = []
+        next_token = None
+        max_iterations = 1000  # Safety limit to prevent infinite loops
 
-            iteration_count = 0
-            while len(all_events) < max_results and iteration_count < max_iterations:
-                iteration_count += 1
+        iteration_count = 0
+        while len(all_events) < max_results and iteration_count < max_iterations:
+            iteration_count += 1
 
-                params = {
-                    "memoryId": self._memory_id,
-                    "actorId": actor_id,
-                    "sessionId": session_id,
-                    "maxResults": min(100, max_results - len(all_events)),
-                    "includePayloads": include_payload,
-                }
+            params = {
+                "memoryId": self._memory_id,
+                "actorId": actor_id,
+                "sessionId": session_id,
+                "maxResults": min(100, max_results - len(all_events)),
+                "includePayloads": include_payload,
+            }
 
-                if next_token:
-                    params["nextToken"] = next_token
+            if next_token:
+                params["nextToken"] = next_token
 
-                # Initialize the filterMap
-                filterMap = {}
+            # Initialize the filterMap
+            filterMap = {}
 
-                # Add branch filter if specified (but not for "main")
-                if branch_name and branch_name != "main":
-                    filterMap["branch"] = {"name": branch_name, "includeParentBranches": include_parent_branches}
+            # Add branch filter if specified (but not for "main")
+            if branch_name and branch_name != "main":
+                filterMap["branch"] = {"name": branch_name, "includeParentBranches": include_parent_branches}
 
-                # Add eventMetadata filter if specified
-                if eventMetadata:
-                    filterMap["eventMetadata"] = eventMetadata
+            # Add eventMetadata filter if specified
+            if eventMetadata:
+                filterMap["eventMetadata"] = eventMetadata
 
-                if filterMap:
-                    params["filter"] = filterMap
+            if filterMap:
+                params["filter"] = filterMap
 
-                response = self._data_plane_client.list_events(**params)
+            response = self._data_plane_client.list_events(**params)
 
-                events = response.get("events", [])
+            events = response.get("events", [])
 
-                # If no events returned, break to prevent infinite loop
-                if not events:
-                    logger.debug("No more events returned, ending pagination")
-                    break
+            # If no events returned, break to prevent infinite loop
+            if not events:
+                logger.debug("No more events returned, ending pagination")
+                break
 
-                all_events.extend([Event(event) for event in events])
+            all_events.extend([Event(event) for event in events])
 
-                next_token = response.get("nextToken")
-                if not next_token or len(all_events) >= max_results:
-                    break
+            next_token = response.get("nextToken")
+            if not next_token or len(all_events) >= max_results:
+                break
 
-            if iteration_count >= max_iterations:
-                logger.warning("Reached maximum iteration limit (%d) in list_events pagination", max_iterations)
+        if iteration_count >= max_iterations:
+            logger.warning("Reached maximum iteration limit (%d) in list_events pagination", max_iterations)
 
-            logger.info("Retrieved total of %d events", len(all_events))
-            return all_events[:max_results]
+        logger.info("Retrieved total of %d events", len(all_events))
+        return all_events[:max_results]
 
-        except ClientError as e:
-            logger.error("Failed to list events: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to list branches")
     def list_branches(self, actor_id: str, session_id: str) -> List[Branch]:
         """List all branches in a session.
 
@@ -706,83 +697,79 @@ class MemorySessionManager:
         Returns:
             List of branch information including name and root event
         """
-        try:
-            # Get all events - need to handle pagination for complete list
-            all_events = []
-            next_token = None
-            max_iterations = 1000  # Safety limit to prevent infinite loops
+        # Get all events - need to handle pagination for complete list
+        all_events = []
+        next_token = None
+        max_iterations = 1000  # Safety limit to prevent infinite loops
 
-            iteration_count = 0
-            while iteration_count < max_iterations:
-                iteration_count += 1
+        iteration_count = 0
+        while iteration_count < max_iterations:
+            iteration_count += 1
 
-                params = {"memoryId": self._memory_id, "actorId": actor_id, "sessionId": session_id, "maxResults": 100}
+            params = {"memoryId": self._memory_id, "actorId": actor_id, "sessionId": session_id, "maxResults": 100}
 
-                if next_token:
-                    params["nextToken"] = next_token
+            if next_token:
+                params["nextToken"] = next_token
 
-                response = self._data_plane_client.list_events(**params)
-                events = response.get("events", [])
+            response = self._data_plane_client.list_events(**params)
+            events = response.get("events", [])
 
-                # If no events returned, break to prevent infinite loop
-                if not events:
-                    logger.debug("No more events returned, ending pagination in list_branches")
-                    break
+            # If no events returned, break to prevent infinite loop
+            if not events:
+                logger.debug("No more events returned, ending pagination in list_branches")
+                break
 
-                all_events.extend(events)
+            all_events.extend(events)
 
-                next_token = response.get("nextToken")
-                if not next_token:
-                    break
+            next_token = response.get("nextToken")
+            if not next_token:
+                break
 
-            if iteration_count >= max_iterations:
-                logger.warning("Reached maximum iteration limit (%d) in list_branches pagination", max_iterations)
+        if iteration_count >= max_iterations:
+            logger.warning("Reached maximum iteration limit (%d) in list_branches pagination", max_iterations)
 
-            branches = {}
-            main_branch_events = []
+        branches = {}
+        main_branch_events = []
 
-            for event in all_events:
-                branch_info = event.get("branch")
-                if branch_info:
-                    branch_name = branch_info["name"]
-                    if branch_name not in branches:
-                        branches[branch_name] = {
-                            "name": branch_name,
-                            "rootEventId": branch_info.get("rootEventId"),
-                            "firstEventId": event["eventId"],
-                            "eventCount": 1,
-                            "created": event["eventTimestamp"],
-                        }
-                    else:
-                        branches[branch_name]["eventCount"] += 1
-                else:
-                    main_branch_events.append(event)
-
-            # Build result list
-            result: List[Branch] = []
-
-            # Only add main branch if there are actual events
-            if main_branch_events:
-                result.append(
-                    {
-                        "name": "main",
-                        "rootEventId": None,
-                        "firstEventId": main_branch_events[0]["eventId"],
-                        "eventCount": len(main_branch_events),
-                        "created": main_branch_events[0]["eventTimestamp"],
+        for event in all_events:
+            branch_info = event.get("branch")
+            if branch_info:
+                branch_name = branch_info["name"]
+                if branch_name not in branches:
+                    branches[branch_name] = {
+                        "name": branch_name,
+                        "rootEventId": branch_info.get("rootEventId"),
+                        "firstEventId": event["eventId"],
+                        "eventCount": 1,
+                        "created": event["eventTimestamp"],
                     }
-                )
+                else:
+                    branches[branch_name]["eventCount"] += 1
+            else:
+                main_branch_events.append(event)
 
-            # Add other branches
-            result.extend(list(branches.values()))
+        # Build result list
+        result: List[Branch] = []
 
-            logger.info("Found %d branches in session %s", len(result), session_id)
-            return [Branch(branch) for branch in result]
+        # Only add main branch if there are actual events
+        if main_branch_events:
+            result.append(
+                {
+                    "name": "main",
+                    "rootEventId": None,
+                    "firstEventId": main_branch_events[0]["eventId"],
+                    "eventCount": len(main_branch_events),
+                    "created": main_branch_events[0]["eventTimestamp"],
+                }
+            )
 
-        except ClientError as e:
-            logger.error("Failed to list branches: %s", e)
-            raise
+        # Add other branches
+        result.extend(list(branches.values()))
 
+        logger.info("Found %d branches in session %s", len(result), session_id)
+        return [Branch(branch) for branch in result]
+
+    @handle_boto_errors("Failed to get last K turns")
     def get_last_k_turns(
         self,
         actor_id: str,
@@ -813,87 +800,78 @@ class MemorySessionManager:
         if branch_name and branch_name != "main":
             base_params["filter"] = {"branch": {"name": branch_name, "includeParentBranches": include_parent_branches}}
 
-        try:
-            turns: List[List[EventMessage]] = []
-            current_turn: List[EventMessage] = []
-            next_token = None
-            total_fetched = 0
+        turns: List[List[EventMessage]] = []
+        current_turn: List[EventMessage] = []
+        next_token = None
+        total_fetched = 0
 
-            while len(turns) < k:
-                if max_results is not None:
-                    remaining = max_results - total_fetched
-                    if remaining <= 0:
-                        break
-                    batch_size = min(100, remaining)
-                else:
-                    batch_size = 100
-
-                params = {**base_params, "maxResults": batch_size, "includePayloads": True}
-                if next_token:
-                    params["nextToken"] = next_token
-
-                response = self._data_plane_client.list_events(**params)
-                events = response.get("events", [])
-
-                if not events:
+        while len(turns) < k:
+            if max_results is not None:
+                remaining = max_results - total_fetched
+                if remaining <= 0:
                     break
+                batch_size = min(100, remaining)
+            else:
+                batch_size = 100
 
-                total_fetched += len(events)
+            params = {**base_params, "maxResults": batch_size, "includePayloads": True}
+            if next_token:
+                params["nextToken"] = next_token
 
-                for event in events:
-                    if len(turns) >= k:
-                        break
-                    for payload_item in event.get("payload", []):
-                        if "conversational" in payload_item:
-                            role = payload_item["conversational"].get("role")
-                            if role == MessageRole.USER.value and current_turn:
-                                turns.append(current_turn)
-                                current_turn = []
-                            current_turn.append(EventMessage(payload_item["conversational"]))
+            response = self._data_plane_client.list_events(**params)
+            events = response.get("events", [])
 
-                next_token = response.get("nextToken")
-                if not next_token:
+            if not events:
+                break
+
+            total_fetched += len(events)
+
+            for event in events:
+                if len(turns) >= k:
                     break
+                for payload_item in event.get("payload", []):
+                    if "conversational" in payload_item:
+                        role = payload_item["conversational"].get("role")
+                        if role == MessageRole.USER.value and current_turn:
+                            turns.append(current_turn)
+                            current_turn = []
+                        current_turn.append(EventMessage(payload_item["conversational"]))
 
-            if current_turn and len(turns) < k:
-                turns.append(current_turn)
+            next_token = response.get("nextToken")
+            if not next_token:
+                break
 
-            return turns[:k]
-        except ClientError as e:
-            logger.error("Failed to get last K turns: %s", e)
-            raise
+        if current_turn and len(turns) < k:
+            turns.append(current_turn)
 
+        return turns[:k]
+
+    @handle_boto_errors("Error retrieving event")
     def get_event(self, actor_id: str, session_id: str, event_id: str) -> Event:
         """Retrieves a specific event from short-term memory by its ID.
 
         Maps to: bedrock-agentcore.get_event.
         """
         logger.info("  -> Retrieving event by ID: %s...", event_id)
-        try:
-            response = self._data_plane_client.get_event(
-                memoryId=self._memory_id, actorId=actor_id, sessionId=session_id, eventId=event_id
-            )
-            logger.info("     ✅ Event retrieved.")
-            return Event(response.get("event", {}))
-        except ClientError as e:
-            logger.error("     ❌ Error retrieving event: %s", e)
-            raise
+        response = self._data_plane_client.get_event(
+            memoryId=self._memory_id, actorId=actor_id, sessionId=session_id, eventId=event_id
+        )
+        logger.info("     ✅ Event retrieved.")
+        return Event(response.get("event", {}))
 
+    @handle_boto_errors("Error deleting event")
     def delete_event(self, actor_id: str, session_id: str, event_id: str):
         """Deletes a specific event from short-term memory by its ID.
 
         Maps to: bedrock-agentcore.delete_event.
         """
         logger.info("  -> Deleting event by ID: %s...", event_id)
-        try:
-            self._data_plane_client.delete_event(
-                memoryId=self._memory_id, actorId=actor_id, sessionId=session_id, eventId=event_id
-            )
-            logger.info("     ✅ Event deleted successfully.")
-        except ClientError as e:
-            logger.error("     ❌ Error deleting event: %s", e)
-            raise
+        self._data_plane_client.delete_event(
+            memoryId=self._memory_id, actorId=actor_id, sessionId=session_id, eventId=event_id
+        )
+        logger.info("     ✅ Event deleted successfully.")
 
+    @handle_boto_errors("Error querying long-term memory", log_level=logging.INFO)
     def search_long_term_memories(
         self,
         query: str,
@@ -938,15 +916,12 @@ class MemorySessionManager:
             **ns_params,
         }
 
-        try:
-            response = self._data_plane_client.retrieve_memory_records(**params)
-            records = response.get("memoryRecordSummaries", [])
-            logger.info("     ✅ Found %d relevant long-term records.", len(records))
-            return [MemoryRecord(record) for record in records]
-        except ClientError as e:
-            logger.info("     ❌ Error querying long-term memory: %s", e)
-            raise
+        response = self._data_plane_client.retrieve_memory_records(**params)
+        records = response.get("memoryRecordSummaries", [])
+        logger.info("     ✅ Found %d relevant long-term records.", len(records))
+        return [MemoryRecord(record) for record in records]
 
+    @handle_boto_errors("Error listing long-term records")
     def list_long_term_memory_records(
         self,
         namespace_prefix: Optional[str] = None,
@@ -977,104 +952,87 @@ class MemorySessionManager:
 
         logger.info("  -> Listing all long-term records in namespace '%s'...", ns_value)
 
-        try:
-            paginator = self._data_plane_client.get_paginator("list_memory_records")
+        paginator = self._data_plane_client.get_paginator("list_memory_records")
 
-            params = {
-                "memoryId": self._memory_id,
-                **ns_params,
-            }
+        params = {
+            "memoryId": self._memory_id,
+            **ns_params,
+        }
 
-            if strategy_id:
-                params["memoryStrategyId"] = strategy_id
+        if strategy_id:
+            params["memoryStrategyId"] = strategy_id
 
-            pages = paginator.paginate(**params)
-            all_records: List[MemoryRecord] = []
+        pages = paginator.paginate(**params)
+        all_records: List[MemoryRecord] = []
 
-            for page in pages:
-                memory_records = page.get("memoryRecords", [])
-                # Also check for memoryRecordSummaries (which is what the API actually returns)
-                if not memory_records:
-                    memory_records = page.get("memoryRecordSummaries", [])
+        for page in pages:
+            memory_records = page.get("memoryRecords", [])
+            # Also check for memoryRecordSummaries (which is what the API actually returns)
+            if not memory_records:
+                memory_records = page.get("memoryRecordSummaries", [])
 
-                all_records.extend([MemoryRecord(record) for record in memory_records])
+            all_records.extend([MemoryRecord(record) for record in memory_records])
 
-                # Stop if we've reached max_results
-                if len(all_records) >= max_results:
-                    break
+            # Stop if we've reached max_results
+            if len(all_records) >= max_results:
+                break
 
-            logger.info("     ✅ Found a total of %d long-term records.", len(all_records))
-            return all_records[:max_results]
+        logger.info("     ✅ Found a total of %d long-term records.", len(all_records))
+        return all_records[:max_results]
 
-        except ClientError as e:
-            logger.error("     ❌ Error listing long-term records: %s", e)
-            raise
-
+    @handle_boto_errors("Error listing actors")
     def list_actors(self) -> List[ActorSummary]:
         """Lists all actors who have events in a specific memory.
 
         Maps to: bedrock-agentcore.list_actors.
         """
         logger.info("👥 Listing all actors for memory %s...", self._memory_id)
-        try:
-            paginator = self._data_plane_client.get_paginator("list_actors")
-            pages = paginator.paginate(memoryId=self._memory_id)
-            all_actors = []
-            for page in pages:
-                actor_summaries = page.get("actorSummaries", [])
-                all_actors.extend([ActorSummary(actor) for actor in actor_summaries])
-            logger.info("  ✅ Found %d actors.", len(all_actors))
-            return all_actors
-        except ClientError as e:
-            logger.error("  ❌ Error listing actors: %s", e)
-            raise
+        paginator = self._data_plane_client.get_paginator("list_actors")
+        pages = paginator.paginate(memoryId=self._memory_id)
+        all_actors = []
+        for page in pages:
+            actor_summaries = page.get("actorSummaries", [])
+            all_actors.extend([ActorSummary(actor) for actor in actor_summaries])
+        logger.info("  ✅ Found %d actors.", len(all_actors))
+        return all_actors
 
+    @handle_boto_errors("Error retrieving record")
     def get_memory_record(self, record_id: str) -> MemoryRecord:
         """Retrieves a specific long-term memory record by its ID.
 
         Maps to: bedrock-agentcore.get_memory_record.
         """
         logger.info("📄 Retrieving long-term record by ID: %s from memory %s...", record_id, self._memory_id)
-        try:
-            response = self._data_plane_client.get_memory_record(memoryId=self._memory_id, memoryRecordId=record_id)
-            logger.info("  ✅ Record retrieved.")
-            memory_record = response.get("memoryRecord", {})
-            return MemoryRecord(memory_record)
-        except ClientError as e:
-            logger.error("  ❌ Error retrieving record: %s", e)
-            raise
+        response = self._data_plane_client.get_memory_record(memoryId=self._memory_id, memoryRecordId=record_id)
+        logger.info("  ✅ Record retrieved.")
+        memory_record = response.get("memoryRecord", {})
+        return MemoryRecord(memory_record)
 
+    @handle_boto_errors("Error deleting record")
     def delete_memory_record(self, record_id: str):
         """Deletes a specific long-term memory record by its ID.
 
         Maps to: bedrock-agentcore.delete_memory_record.
         """
         logger.info("🗑️ Deleting long-term record by ID: %s from memory %s...", record_id, self._memory_id)
-        try:
-            self._data_plane_client.delete_memory_record(memoryId=self._memory_id, memoryRecordId=record_id)
-            logger.info("  ✅ Record deleted successfully.")
-        except ClientError as e:
-            logger.error("  ❌ Error deleting record: %s", e)
-            raise
+        self._data_plane_client.delete_memory_record(memoryId=self._memory_id, memoryRecordId=record_id)
+        logger.info("  ✅ Record deleted successfully.")
 
+    @handle_boto_errors("Error listing sessions")
     def list_actor_sessions(self, actor_id: str) -> List[SessionSummary]:
         """Lists all sessions for a specific actor in a specific memory.
 
         Maps to: bedrock-agentcore.list_sessions.
         """
         logger.info("🗂️ Listing all sessions for actor '%s' in memory %s...", actor_id, self._memory_id)
-        try:
-            paginator = self._data_plane_client.get_paginator("list_sessions")
-            pages = paginator.paginate(memoryId=self._memory_id, actorId=actor_id)
-            all_sessions: List[SessionSummary] = []
-            for page in pages:
-                response = page.get("sessionSummaries", [])
-                all_sessions.extend([SessionSummary(session) for session in response])
-            logger.info("  ✅ Found %d sessions.", len(all_sessions))
-            return all_sessions
-        except ClientError as e:
-            logger.error("  ❌ Error listing sessions: %s", e)
-            raise
+        paginator = self._data_plane_client.get_paginator("list_sessions")
+        pages = paginator.paginate(memoryId=self._memory_id, actorId=actor_id)
+        all_sessions: List[SessionSummary] = []
+        for page in pages:
+            response = page.get("sessionSummaries", [])
+            all_sessions.extend([SessionSummary(session) for session in response])
+        logger.info("  ✅ Found %d sessions.", len(all_sessions))
+        return all_sessions
 
     def delete_all_long_term_memories_in_namespace(
         self, namespace: Optional[str] = None, namespace_path: Optional[str] = None

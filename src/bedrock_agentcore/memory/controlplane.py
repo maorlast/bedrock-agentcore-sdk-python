@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import boto3
 from botocore.exceptions import ClientError
 
+from .._utils.boto_errors import handle_boto_errors
 from .._utils.namespace import resolve_namespace_templates
 from .constants import (
     MemoryStatus,
@@ -46,6 +47,7 @@ class MemoryControlPlaneClient:
 
     # ==================== MEMORY OPERATIONS ====================
 
+    @handle_boto_errors("Failed to create memory")
     def create_memory(
         self,
         name: str,
@@ -92,22 +94,18 @@ class MemoryControlPlaneClient:
         if stream_delivery_resources is not None:
             params["streamDeliveryResources"] = stream_delivery_resources
 
-        try:
-            response = self.client.create_memory(**params)
-            memory = response["memory"]
-            memory_id = memory["id"]
+        response = self.client.create_memory(**params)
+        memory = response["memory"]
+        memory_id = memory["id"]
 
-            logger.info("Created memory: %s", memory_id)
+        logger.info("Created memory: %s", memory_id)
 
-            if wait_for_active:
-                return self._wait_for_memory_active(memory_id, max_wait, poll_interval)
+        if wait_for_active:
+            return self._wait_for_memory_active(memory_id, max_wait, poll_interval)
 
-            return memory
+        return memory
 
-        except ClientError as e:
-            logger.error("Failed to create memory: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to get memory")
     def get_memory(self, memory_id: str, include_strategies: bool = True) -> Dict[str, Any]:
         """Get a memory resource by ID.
 
@@ -118,24 +116,20 @@ class MemoryControlPlaneClient:
         Returns:
             Memory resource details
         """
-        try:
-            response = self.client.get_memory(memoryId=memory_id)
-            memory = response["memory"]
+        response = self.client.get_memory(memoryId=memory_id)
+        memory = response["memory"]
 
-            # Add strategy count
-            strategies = memory.get("strategies", [])
-            memory["strategyCount"] = len(strategies)
+        # Add strategy count
+        strategies = memory.get("strategies", [])
+        memory["strategyCount"] = len(strategies)
 
-            # Remove strategies if not requested
-            if not include_strategies and "strategies" in memory:
-                del memory["strategies"]
+        # Remove strategies if not requested
+        if not include_strategies and "strategies" in memory:
+            del memory["strategies"]
 
-            return memory
+        return memory
 
-        except ClientError as e:
-            logger.error("Failed to get memory: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to list memories")
     def list_memories(self, max_results: int = 100) -> List[Dict[str, Any]]:
         """List all memories for the account with pagination support.
 
@@ -145,33 +139,29 @@ class MemoryControlPlaneClient:
         Returns:
             List of memory summaries
         """
-        try:
-            memories = []
-            next_token = None
+        memories = []
+        next_token = None
 
-            while len(memories) < max_results:
-                params = {"maxResults": min(100, max_results - len(memories))}
-                if next_token:
-                    params["nextToken"] = next_token
+        while len(memories) < max_results:
+            params = {"maxResults": min(100, max_results - len(memories))}
+            if next_token:
+                params["nextToken"] = next_token
 
-                response = self.client.list_memories(**params)
-                batch = response.get("memories", [])
-                memories.extend(batch)
+            response = self.client.list_memories(**params)
+            batch = response.get("memories", [])
+            memories.extend(batch)
 
-                next_token = response.get("nextToken")
-                if not next_token or len(memories) >= max_results:
-                    break
+            next_token = response.get("nextToken")
+            if not next_token or len(memories) >= max_results:
+                break
 
-            # Add strategy count to each memory summary
-            for memory in memories:
-                memory["strategyCount"] = 0  # List memories doesn't include strategies
+        # Add strategy count to each memory summary
+        for memory in memories:
+            memory["strategyCount"] = 0  # List memories doesn't include strategies
 
-            return memories[:max_results]
+        return memories[:max_results]
 
-        except ClientError as e:
-            logger.error("Failed to list memories: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to update memory")
     def update_memory(
         self,
         memory_id: str,
@@ -239,20 +229,16 @@ class MemoryControlPlaneClient:
         if memory_strategies:
             params["memoryStrategies"] = memory_strategies
 
-        try:
-            response = self.client.update_memory(**params)
-            memory = response["memory"]
-            logger.info("Updated memory: %s", memory_id)
+        response = self.client.update_memory(**params)
+        memory = response["memory"]
+        logger.info("Updated memory: %s", memory_id)
 
-            if wait_for_active:
-                return self._wait_for_memory_active(memory_id, max_wait, poll_interval)
+        if wait_for_active:
+            return self._wait_for_memory_active(memory_id, max_wait, poll_interval)
 
-            return memory
+        return memory
 
-        except ClientError as e:
-            logger.error("Failed to update memory: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to delete memory")
     def delete_memory(
         self,
         memory_id: str,
@@ -273,59 +259,54 @@ class MemoryControlPlaneClient:
         Returns:
             Deletion response
         """
-        try:
-            # If requested, wait for all strategies to become ACTIVE before deletion
-            if wait_for_strategies:
-                try:
-                    memory = self.get_memory(memory_id)
-                    strategies = memory.get("strategies", [])
+        # If requested, wait for all strategies to become ACTIVE before deletion
+        if wait_for_strategies:
+            try:
+                memory = self.get_memory(memory_id)
+                strategies = memory.get("strategies", [])
 
-                    # Check if any strategies are in a transitional state
-                    transitional_strategies = [
-                        s
-                        for s in strategies
-                        if s.get("status") not in [MemoryStatus.ACTIVE.value, MemoryStatus.FAILED.value]
-                    ]
+                # Check if any strategies are in a transitional state
+                transitional_strategies = [
+                    s
+                    for s in strategies
+                    if s.get("status") not in [MemoryStatus.ACTIVE.value, MemoryStatus.FAILED.value]
+                ]
 
-                    if transitional_strategies:
-                        logger.info(
-                            "Waiting for %d strategies to become ACTIVE before deletion", len(transitional_strategies)
-                        )
-                        self._wait_for_status(
-                            memory_id=memory_id,
-                            target_status=MemoryStatus.ACTIVE.value,
-                            max_wait=max_wait,
-                            poll_interval=poll_interval,
-                            check_strategies=True,
-                        )
-                except Exception as e:
-                    logger.warning("Error waiting for strategies to become ACTIVE: %s", e)
+                if transitional_strategies:
+                    logger.info(
+                        "Waiting for %d strategies to become ACTIVE before deletion", len(transitional_strategies)
+                    )
+                    self._wait_for_status(
+                        memory_id=memory_id,
+                        target_status=MemoryStatus.ACTIVE.value,
+                        max_wait=max_wait,
+                        poll_interval=poll_interval,
+                        check_strategies=True,
+                    )
+            except Exception as e:
+                logger.warning("Error waiting for strategies to become ACTIVE: %s", e)
 
-            # Now delete the memory
-            response = self.client.delete_memory(memoryId=memory_id, clientToken=str(uuid.uuid4()))
+        # Now delete the memory
+        response = self.client.delete_memory(memoryId=memory_id, clientToken=str(uuid.uuid4()))
 
-            logger.info("Initiated deletion of memory: %s", memory_id)
+        logger.info("Initiated deletion of memory: %s", memory_id)
 
-            if not wait_for_deletion:
-                return response
+        if not wait_for_deletion:
+            return response
 
-            # Wait for deletion to complete
-            start_time = time.time()
-            while time.time() - start_time < max_wait:
-                try:
-                    self.client.get_memory(memoryId=memory_id)
-                    time.sleep(poll_interval)
-                except ClientError as e:
-                    if e.response["Error"]["Code"] == "ResourceNotFoundException":
-                        logger.info("Memory %s successfully deleted", memory_id)
-                        return response
-                    raise
+        # Wait for deletion to complete
+        start_time = time.time()
+        while time.time() - start_time < max_wait:
+            try:
+                self.client.get_memory(memoryId=memory_id)
+                time.sleep(poll_interval)
+            except ClientError as e:
+                if e.response["Error"]["Code"] == "ResourceNotFoundException":
+                    logger.info("Memory %s successfully deleted", memory_id)
+                    return response
+                raise
 
-            raise TimeoutError(f"Memory {memory_id} was not deleted within {max_wait} seconds")
-
-        except ClientError as e:
-            logger.error("Failed to delete memory: %s", e)
-            raise
+        raise TimeoutError(f"Memory {memory_id} was not deleted within {max_wait} seconds")
 
     # ==================== STRATEGY OPERATIONS ====================
 
@@ -385,6 +366,7 @@ class MemoryControlPlaneClient:
 
         return memory
 
+    @handle_boto_errors("Failed to get strategy")
     def get_strategy(self, memory_id: str, strategy_id: str) -> Dict[str, Any]:
         """Get a specific strategy from a memory resource.
 
@@ -395,19 +377,14 @@ class MemoryControlPlaneClient:
         Returns:
             Strategy details
         """
-        try:
-            memory = self.get_memory(memory_id)
-            strategies = memory.get("strategies", [])
+        memory = self.get_memory(memory_id)
+        strategies = memory.get("strategies", [])
 
-            for strategy in strategies:
-                if strategy.get("strategyId") == strategy_id:
-                    return strategy
+        for strategy in strategies:
+            if strategy.get("strategyId") == strategy_id:
+                return strategy
 
-            raise ValueError(f"Strategy {strategy_id} not found in memory {memory_id}")
-
-        except ClientError as e:
-            logger.error("Failed to get strategy: %s", e)
-            raise
+        raise ValueError(f"Strategy {strategy_id} not found in memory {memory_id}")
 
     def update_strategy(
         self,

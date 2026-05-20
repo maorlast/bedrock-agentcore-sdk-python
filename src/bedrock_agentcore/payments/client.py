@@ -16,6 +16,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from bedrock_agentcore._utils.boto_errors import handle_boto_errors
 from bedrock_agentcore._utils.endpoints import get_control_plane_endpoint
 from bedrock_agentcore._utils.user_agent import build_user_agent_suffix
 from bedrock_agentcore.services.identity import IdentityClient
@@ -378,6 +379,7 @@ class PaymentClient:
                 else:
                     raise
 
+    @handle_boto_errors("Failed to create payment manager")
     def create_payment_manager(
         self,
         name: str,
@@ -413,50 +415,46 @@ class PaymentClient:
         if client_token is None:
             client_token = str(uuid.uuid4())
 
-        try:
-            logger.info("Creating payment manager: %s with role %s", name, role_arn)
-            params = {
-                "name": name,
-                "roleArn": role_arn,
-                "authorizerType": authorizer_type,
-                "clientToken": client_token,
-            }
+        logger.info("Creating payment manager: %s with role %s", name, role_arn)
+        params = {
+            "name": name,
+            "roleArn": role_arn,
+            "authorizerType": authorizer_type,
+            "clientToken": client_token,
+        }
 
-            if self._is_not_blank(description):
-                params["description"] = description
+        if self._is_not_blank(description):
+            params["description"] = description
 
-            if authorizer_configuration:
-                params["authorizerConfiguration"] = authorizer_configuration
+        if authorizer_configuration:
+            params["authorizerConfiguration"] = authorizer_configuration
 
-            response = self.payments_cp_client.create_payment_manager(**params)
+        response = self.payments_cp_client.create_payment_manager(**params)
 
-            manager_arn = response.get("paymentManagerArn")
-            manager_id = response.get("paymentManagerId")
+        manager_arn = response.get("paymentManagerArn")
+        manager_id = response.get("paymentManagerId")
+        status = response.get("status")
+
+        logger.info("Payment manager created: %s (status: %s)", manager_arn, status)
+
+        if wait_for_ready:
+            logger.info("Waiting for payment manager %s to reach READY status", manager_id)
+            response = self._wait_for_status(
+                self.get_payment_manager,
+                manager_id,
+                "READY",
+                max_wait=max_wait,
+                poll_interval=poll_interval,
+            )
             status = response.get("status")
 
-            logger.info("Payment manager created: %s (status: %s)", manager_arn, status)
+        return {
+            "paymentManagerArn": manager_arn,
+            "paymentManagerId": manager_id,
+            "status": status,
+        }
 
-            if wait_for_ready:
-                logger.info("Waiting for payment manager %s to reach READY status", manager_id)
-                response = self._wait_for_status(
-                    self.get_payment_manager,
-                    manager_id,
-                    "READY",
-                    max_wait=max_wait,
-                    poll_interval=poll_interval,
-                )
-                status = response.get("status")
-
-            return {
-                "paymentManagerArn": manager_arn,
-                "paymentManagerId": manager_id,
-                "status": status,
-            }
-
-        except ClientError as e:
-            logger.error("Failed to create payment manager: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to get payment manager")
     def get_payment_manager(self, payment_manager_id: str) -> Dict[str, Any]:
         """Retrieve payment manager details.
 
@@ -469,24 +467,20 @@ class PaymentClient:
         Raises:
             ClientError: If retrieval fails
         """
-        try:
-            logger.info("Retrieving payment manager: %s", payment_manager_id)
-            response = self.payments_cp_client.get_payment_manager(paymentManagerId=payment_manager_id)
+        logger.info("Retrieving payment manager: %s", payment_manager_id)
+        response = self.payments_cp_client.get_payment_manager(paymentManagerId=payment_manager_id)
 
-            return {
-                "paymentManagerId": response.get("paymentManagerId"),
-                "paymentManagerArn": response.get("paymentManagerArn"),
-                "name": response.get("name"),
-                "description": response.get("description"),
-                "status": response.get("status"),
-                "createdAt": response.get("createdAt"),
-                "updatedAt": response.get("updatedAt"),
-            }
+        return {
+            "paymentManagerId": response.get("paymentManagerId"),
+            "paymentManagerArn": response.get("paymentManagerArn"),
+            "name": response.get("name"),
+            "description": response.get("description"),
+            "status": response.get("status"),
+            "createdAt": response.get("createdAt"),
+            "updatedAt": response.get("updatedAt"),
+        }
 
-        except ClientError as e:
-            logger.error("Failed to get payment manager: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to list payment managers")
     def list_payment_managers(self, max_results: int = 100, next_token: Optional[str] = None) -> Dict[str, Any]:
         """List all payment managers with pagination support.
 
@@ -502,38 +496,34 @@ class PaymentClient:
         Raises:
             ClientError: If listing fails
         """
-        try:
-            logger.info("Listing payment managers with max_results=%s, next_token=%s", max_results, next_token)
-            params = {"maxResults": max_results}
-            if self._is_not_blank(next_token):
-                params["nextToken"] = next_token
+        logger.info("Listing payment managers with max_results=%s, next_token=%s", max_results, next_token)
+        params = {"maxResults": max_results}
+        if self._is_not_blank(next_token):
+            params["nextToken"] = next_token
 
-            response = self.payments_cp_client.list_payment_managers(**params)
+        response = self.payments_cp_client.list_payment_managers(**params)
 
-            managers = []
-            for manager in response.get("paymentManagers", []):
-                managers.append(
-                    {
-                        "paymentManagerId": manager.get("paymentManagerId"),
-                        "paymentManagerArn": manager.get("paymentManagerArn"),
-                        "name": manager.get("name"),
-                        "description": manager.get("description"),
-                        "status": manager.get("status"),
-                        "createdAt": manager.get("createdAt"),
-                        "updatedAt": manager.get("updatedAt"),
-                    }
-                )
+        managers = []
+        for manager in response.get("paymentManagers", []):
+            managers.append(
+                {
+                    "paymentManagerId": manager.get("paymentManagerId"),
+                    "paymentManagerArn": manager.get("paymentManagerArn"),
+                    "name": manager.get("name"),
+                    "description": manager.get("description"),
+                    "status": manager.get("status"),
+                    "createdAt": manager.get("createdAt"),
+                    "updatedAt": manager.get("updatedAt"),
+                }
+            )
 
-            logger.info("Retrieved %s payment managers", len(managers))
-            return {
-                "paymentManagers": managers,
-                "nextToken": response.get("nextToken"),
-            }
+        logger.info("Retrieved %s payment managers", len(managers))
+        return {
+            "paymentManagers": managers,
+            "nextToken": response.get("nextToken"),
+        }
 
-        except ClientError as e:
-            logger.error("Failed to list payment managers: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to update payment manager")
     def update_payment_manager(
         self,
         payment_manager_id: str,
@@ -569,55 +559,49 @@ class PaymentClient:
         if client_token is None:
             client_token = str(uuid.uuid4())
 
-        try:
-            logger.info("Updating payment manager: %s", payment_manager_id)
-            params = {
-                "paymentManagerId": payment_manager_id,
-                "clientToken": client_token,
-            }
+        logger.info("Updating payment manager: %s", payment_manager_id)
+        params = {
+            "paymentManagerId": payment_manager_id,
+            "clientToken": client_token,
+        }
 
-            if self._is_not_blank(description):
-                params["description"] = description
+        if self._is_not_blank(description):
+            params["description"] = description
 
-            if authorizer_type:
-                params["authorizerType"] = authorizer_type
+        if authorizer_type:
+            params["authorizerType"] = authorizer_type
 
-            if authorizer_configuration:
-                params["authorizerConfiguration"] = authorizer_configuration
+        if authorizer_configuration:
+            params["authorizerConfiguration"] = authorizer_configuration
 
-            if self._is_not_blank(role_arn):
-                params["roleArn"] = role_arn
+        if self._is_not_blank(role_arn):
+            params["roleArn"] = role_arn
 
-            response = self.payments_cp_client.update_payment_manager(**params)
+        response = self.payments_cp_client.update_payment_manager(**params)
 
+        status = response.get("status")
+
+        if wait_for_ready:
+            logger.info("Waiting for payment manager %s to reach READY status", payment_manager_id)
+            response = self._wait_for_status(
+                self.get_payment_manager,
+                payment_manager_id,
+                "READY",
+                max_wait=max_wait,
+                poll_interval=poll_interval,
+            )
             status = response.get("status")
 
-            if wait_for_ready:
-                logger.info("Waiting for payment manager %s to reach READY status", payment_manager_id)
-                response = self._wait_for_status(
-                    self.get_payment_manager,
-                    payment_manager_id,
-                    "READY",
-                    max_wait=max_wait,
-                    poll_interval=poll_interval,
-                )
-                status = response.get("status")
+        return {
+            "paymentManagerId": response.get("paymentManagerId"),
+            "paymentManagerArn": response.get("paymentManagerArn"),
+            "name": response.get("name"),
+            "description": response.get("description"),
+            "status": status,
+            "updatedAt": response.get("updatedAt"),
+        }
 
-            result = {
-                "paymentManagerId": response.get("paymentManagerId"),
-                "paymentManagerArn": response.get("paymentManagerArn"),
-                "name": response.get("name"),
-                "description": response.get("description"),
-                "status": status,
-                "updatedAt": response.get("updatedAt"),
-            }
-
-            return result
-
-        except ClientError as e:
-            logger.error("Failed to update payment manager: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to delete payment manager")
     def delete_payment_manager(
         self,
         payment_manager_id: str,
@@ -633,23 +617,19 @@ class PaymentClient:
         Raises:
             ClientError: If deletion fails
         """
-        try:
-            logger.info("Deleting payment manager: %s", payment_manager_id)
-            response = self.payments_cp_client.delete_payment_manager(
-                paymentManagerId=payment_manager_id,
-            )
+        logger.info("Deleting payment manager: %s", payment_manager_id)
+        response = self.payments_cp_client.delete_payment_manager(
+            paymentManagerId=payment_manager_id,
+        )
 
-            logger.info("Initiated deletion of payment manager: %s", payment_manager_id)
+        logger.info("Initiated deletion of payment manager: %s", payment_manager_id)
 
-            return {
-                "paymentManagerId": payment_manager_id,
-                "status": response.get("status", "DELETED"),
-            }
+        return {
+            "paymentManagerId": payment_manager_id,
+            "status": response.get("status", "DELETED"),
+        }
 
-        except ClientError as e:
-            logger.error("Failed to delete payment manager: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to create payment connector")
     def create_payment_connector(
         self,
         payment_manager_id: str,
@@ -687,56 +667,51 @@ class PaymentClient:
         if client_token is None:
             client_token = str(uuid.uuid4())
 
-        try:
-            logger.info(
-                "Creating payment connector: %s for manager %s",
-                name,
-                payment_manager_id,
+        logger.info(
+            "Creating payment connector: %s for manager %s",
+            name,
+            payment_manager_id,
+        )
+
+        params = {
+            "paymentManagerId": payment_manager_id,
+            "name": name,
+            "type": connector_type,
+            "credentialProviderConfigurations": credential_provider_configurations,
+            "clientToken": client_token,
+        }
+
+        if self._is_not_blank(description):
+            params["description"] = description
+
+        response = self.payments_cp_client.create_payment_connector(**params)
+
+        payment_connector_id = response.get("paymentConnectorId")
+        status = response.get("status")
+
+        logger.info("Payment connector created: %s (status: %s)", payment_connector_id, status)
+
+        if wait_for_ready:
+            logger.info("Waiting for payment connector %s to reach READY status", payment_connector_id)
+
+            def get_connector_status(conn_id):
+                return self.get_payment_connector(payment_manager_id, conn_id)
+
+            response = self._wait_for_status(
+                get_connector_status,
+                payment_connector_id,
+                "READY",
+                max_wait=max_wait,
+                poll_interval=poll_interval,
             )
-
-            params = {
-                "paymentManagerId": payment_manager_id,
-                "name": name,
-                "type": connector_type,
-                "credentialProviderConfigurations": credential_provider_configurations,
-                "clientToken": client_token,
-            }
-
-            if self._is_not_blank(description):
-                params["description"] = description
-
-            response = self.payments_cp_client.create_payment_connector(**params)
-
-            payment_connector_id = response.get("paymentConnectorId")
             status = response.get("status")
 
-            logger.info("Payment connector created: %s (status: %s)", payment_connector_id, status)
+        return {
+            "paymentConnectorId": payment_connector_id,
+            "status": status,
+        }
 
-            if wait_for_ready:
-                logger.info("Waiting for payment connector %s to reach READY status", payment_connector_id)
-
-                # Create a wrapper function that calls get_payment_connector with the correct arguments
-                def get_connector_status(conn_id):
-                    return self.get_payment_connector(payment_manager_id, conn_id)
-
-                response = self._wait_for_status(
-                    get_connector_status,
-                    payment_connector_id,
-                    "READY",
-                    max_wait=max_wait,
-                    poll_interval=poll_interval,
-                )
-                status = response.get("status")
-
-            return {
-                "paymentConnectorId": payment_connector_id,
-                "status": status,
-            }
-
-        except ClientError as e:
-            logger.error("Failed to create payment connector: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to get payment connector")
     def get_payment_connector(self, payment_manager_id: str, payment_connector_id: str) -> Dict[str, Any]:
         """Retrieve payment connector details.
 
@@ -750,27 +725,23 @@ class PaymentClient:
         Raises:
             ClientError: If retrieval fails
         """
-        try:
-            logger.info("Retrieving payment connector: %s for manager %s", payment_connector_id, payment_manager_id)
-            response = self.payments_cp_client.get_payment_connector(
-                paymentManagerId=payment_manager_id, paymentConnectorId=payment_connector_id
-            )
+        logger.info("Retrieving payment connector: %s for manager %s", payment_connector_id, payment_manager_id)
+        response = self.payments_cp_client.get_payment_connector(
+            paymentManagerId=payment_manager_id, paymentConnectorId=payment_connector_id
+        )
 
-            return {
-                "paymentConnectorId": response.get("paymentConnectorId"),
-                "paymentManagerId": response.get("paymentManagerId"),
-                "name": response.get("name"),
-                "description": response.get("description"),
-                "providerType": response.get("type"),
-                "status": response.get("status"),
-                "createdAt": response.get("createdAt"),
-                "updatedAt": response.get("lastUpdatedAt"),
-            }
+        return {
+            "paymentConnectorId": response.get("paymentConnectorId"),
+            "paymentManagerId": response.get("paymentManagerId"),
+            "name": response.get("name"),
+            "description": response.get("description"),
+            "providerType": response.get("type"),
+            "status": response.get("status"),
+            "createdAt": response.get("createdAt"),
+            "updatedAt": response.get("lastUpdatedAt"),
+        }
 
-        except ClientError as e:
-            logger.error("Failed to get payment connector: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to list payment connectors")
     def list_payment_connectors(
         self, payment_manager_id: str, max_results: int = 100, next_token: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -789,44 +760,40 @@ class PaymentClient:
         Raises:
             ClientError: If listing fails
         """
-        try:
-            logger.info(
-                "Listing payment connectors for manager %s with max_results=%s, next_token=%s",
-                payment_manager_id,
-                max_results,
-                next_token,
+        logger.info(
+            "Listing payment connectors for manager %s with max_results=%s, next_token=%s",
+            payment_manager_id,
+            max_results,
+            next_token,
+        )
+        params = {"paymentManagerId": payment_manager_id, "maxResults": max_results}
+        if self._is_not_blank(next_token):
+            params["nextToken"] = next_token
+
+        response = self.payments_cp_client.list_payment_connectors(**params)
+
+        connectors = []
+        for connector in response.get("paymentConnectors", []):
+            connectors.append(
+                {
+                    "paymentConnectorId": connector.get("paymentConnectorId"),
+                    "paymentManagerId": connector.get("paymentManagerId"),
+                    "name": connector.get("name"),
+                    "description": connector.get("description"),
+                    "providerType": connector.get("type"),
+                    "status": connector.get("status"),
+                    "createdAt": connector.get("createdAt"),
+                    "updatedAt": connector.get("lastUpdatedAt"),
+                }
             )
-            params = {"paymentManagerId": payment_manager_id, "maxResults": max_results}
-            if self._is_not_blank(next_token):
-                params["nextToken"] = next_token
 
-            response = self.payments_cp_client.list_payment_connectors(**params)
+        logger.info("Retrieved %s payment connectors", len(connectors))
+        return {
+            "paymentConnectors": connectors,
+            "nextToken": response.get("nextToken"),
+        }
 
-            connectors = []
-            for connector in response.get("paymentConnectors", []):
-                connectors.append(
-                    {
-                        "paymentConnectorId": connector.get("paymentConnectorId"),
-                        "paymentManagerId": connector.get("paymentManagerId"),
-                        "name": connector.get("name"),
-                        "description": connector.get("description"),
-                        "providerType": connector.get("type"),
-                        "status": connector.get("status"),
-                        "createdAt": connector.get("createdAt"),
-                        "updatedAt": connector.get("lastUpdatedAt"),
-                    }
-                )
-
-            logger.info("Retrieved %s payment connectors", len(connectors))
-            return {
-                "paymentConnectors": connectors,
-                "nextToken": response.get("nextToken"),
-            }
-
-        except ClientError as e:
-            logger.error("Failed to list payment connectors: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to delete payment connector")
     def delete_payment_connector(
         self,
         payment_manager_id: str,
@@ -844,24 +811,20 @@ class PaymentClient:
         Raises:
             ClientError: If deletion fails
         """
-        try:
-            logger.info("Deleting payment connector: %s for manager %s", payment_connector_id, payment_manager_id)
-            response = self.payments_cp_client.delete_payment_connector(
-                paymentManagerId=payment_manager_id,
-                paymentConnectorId=payment_connector_id,
-            )
+        logger.info("Deleting payment connector: %s for manager %s", payment_connector_id, payment_manager_id)
+        response = self.payments_cp_client.delete_payment_connector(
+            paymentManagerId=payment_manager_id,
+            paymentConnectorId=payment_connector_id,
+        )
 
-            logger.info("Initiated deletion of payment connector: %s", payment_connector_id)
+        logger.info("Initiated deletion of payment connector: %s", payment_connector_id)
 
-            return {
-                "paymentConnectorId": payment_connector_id,
-                "status": response.get("status", "DELETED"),
-            }
+        return {
+            "paymentConnectorId": payment_connector_id,
+            "status": response.get("status", "DELETED"),
+        }
 
-        except ClientError as e:
-            logger.error("Failed to delete payment connector: %s", e)
-            raise
-
+    @handle_boto_errors("Failed to update payment connector")
     def update_payment_connector(
         self,
         payment_manager_id: str,
@@ -899,58 +862,51 @@ class PaymentClient:
         if client_token is None:
             client_token = str(uuid.uuid4())
 
-        try:
-            logger.info("Updating payment connector: %s for manager %s", payment_connector_id, payment_manager_id)
-            params = {
-                "paymentManagerId": payment_manager_id,
-                "paymentConnectorId": payment_connector_id,
-                "clientToken": client_token,
-            }
+        logger.info("Updating payment connector: %s for manager %s", payment_connector_id, payment_manager_id)
+        params = {
+            "paymentManagerId": payment_manager_id,
+            "paymentConnectorId": payment_connector_id,
+            "clientToken": client_token,
+        }
 
-            if self._is_not_blank(description):
-                params["description"] = description
+        if self._is_not_blank(description):
+            params["description"] = description
 
-            if connector_type:
-                params["type"] = connector_type
+        if connector_type:
+            params["type"] = connector_type
 
-            if credential_provider_configurations:
-                params["credentialProviderConfigurations"] = credential_provider_configurations
+        if credential_provider_configurations:
+            params["credentialProviderConfigurations"] = credential_provider_configurations
 
-            response = self.payments_cp_client.update_payment_connector(**params)
+        response = self.payments_cp_client.update_payment_connector(**params)
+
+        status = response.get("status")
+
+        if wait_for_ready:
+            logger.info("Waiting for payment connector %s to reach READY status", payment_connector_id)
+
+            def get_connector_status(conn_id):
+                return self.get_payment_connector(payment_manager_id, conn_id)
+
+            response = self._wait_for_status(
+                get_connector_status,
+                payment_connector_id,
+                "READY",
+                max_wait=max_wait,
+                poll_interval=poll_interval,
+            )
 
             status = response.get("status")
 
-            if wait_for_ready:
-                logger.info("Waiting for payment connector %s to reach READY status", payment_connector_id)
-
-                def get_connector_status(conn_id):
-                    return self.get_payment_connector(payment_manager_id, conn_id)
-
-                response = self._wait_for_status(
-                    get_connector_status,
-                    payment_connector_id,
-                    "READY",
-                    max_wait=max_wait,
-                    poll_interval=poll_interval,
-                )
-
-                status = response.get("status")
-
-            result = {
-                "paymentConnectorId": response.get("paymentConnectorId"),
-                "paymentManagerId": response.get("paymentManagerId"),
-                "name": response.get("name"),
-                "description": response.get("description"),
-                "providerType": response.get("type"),
-                "status": status,
-                "updatedAt": response.get("lastUpdatedAt"),
-            }
-
-            return result
-
-        except ClientError as e:
-            logger.error("Failed to update payment connector: %s", e)
-            raise
+        return {
+            "paymentConnectorId": response.get("paymentConnectorId"),
+            "paymentManagerId": response.get("paymentManagerId"),
+            "name": response.get("name"),
+            "description": response.get("description"),
+            "providerType": response.get("type"),
+            "status": status,
+            "updatedAt": response.get("lastUpdatedAt"),
+        }
 
     def create_payment_manager_with_connector(
         self,
