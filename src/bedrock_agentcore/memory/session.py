@@ -399,7 +399,7 @@ class MemorySessionManager:
                     strategyId=config.strategy_id or "",
                 )
                 search_query = f"{config.retrieval_query} {user_input}" if config.retrieval_query else user_input
-                # TODO: revisit after full deprecation of namespace fields
+                # Preserve pre-redesign exact-match namespace behavior for compatibility.
                 memory_records = self.search_long_term_memories(
                     query=search_query, namespace=resolved_namespace, top_k=config.top_k
                 )
@@ -1090,8 +1090,8 @@ class MemorySessionManager:
         """
         logger.info("🗑️ Deleting all long-term memories in namespace '%s'...", namespace)
 
-        # Retrieve all memory records in the specified namespace
-        # TODO: revisit after full deprecation of namespace fields
+        # Retrieve all memory records in the specified namespace.
+        # This call preserves exact-match namespace behavior for compatibility.
         memory_records = self.list_long_term_memory_records(namespace=namespace)
         logger.info("  -> Found %d memory records to delete", len(memory_records))
 
