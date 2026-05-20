@@ -1076,23 +1076,31 @@ class MemorySessionManager:
             logger.error("  ❌ Error listing sessions: %s", e)
             raise
 
-    def delete_all_long_term_memories_in_namespace(self, namespace: str) -> Dict[str, Any]:
+    def delete_all_long_term_memories_in_namespace(
+        self, namespace: Optional[str] = None, namespace_path: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Delete all long-term memory records within a specific namespace.
 
-        This method retrieves all memory records in the specified namespace and performs
-        batch deletion operations using the AWS Bedrock AgentCore API, processing in chunks of 100.
+        This method retrieves all memory records in the specified namespace or namespace
+        path, then performs batch deletion operations using the AWS Bedrock AgentCore API,
+        processing in chunks of 100.
 
         Args:
-            namespace: The namespace prefix to delete memories from
+            namespace: Exact-match namespace to delete memories from.
+            namespace_path: Hierarchical path-prefix namespace to delete memories from.
+                Exactly one of ``namespace`` or ``namespace_path`` must be provided.
 
         Returns:
             Dictionary containing batch deletion results with successfulRecords and failedRecords
         """
-        logger.info("🗑️ Deleting all long-term memories in namespace '%s'...", namespace)
+        logger.info(
+            "🗑️ Deleting all long-term memories in namespace '%s' path '%s'...",
+            namespace,
+            namespace_path,
+        )
 
-        # Retrieve all memory records in the specified namespace.
-        # This call preserves exact-match namespace behavior for compatibility.
-        memory_records = self.list_long_term_memory_records(namespace=namespace)
+        # Retrieve all memory records in the specified namespace or namespace path.
+        memory_records = self.list_long_term_memory_records(namespace=namespace, namespace_path=namespace_path)
         logger.info("  -> Found %d memory records to delete", len(memory_records))
 
         if not memory_records:

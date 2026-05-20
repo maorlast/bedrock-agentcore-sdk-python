@@ -1506,6 +1506,38 @@ class TestSessionManager:
                     records=[{"memoryRecordId": "rec-1"}, {"memoryRecordId": "rec-2"}],
                 )
 
+    def test_delete_all_long_term_memories_in_namespace_with_namespace_path(self):
+        """Test delete_all_long_term_memories_in_namespace with namespace_path."""
+        with patch("boto3.Session") as mock_session_class:
+            mock_session = MagicMock()
+            mock_session.region_name = "us-west-2"
+            mock_client_instance = MagicMock()
+            mock_session.client.return_value = mock_client_instance
+            mock_session_class.return_value = mock_session
+
+            manager = MemorySessionManager(memory_id="testMemory-1234567890", region_name="us-west-2")
+
+            mock_records = [
+                {"memoryRecordId": "rec-1", "content": {"text": "Memory 1"}},
+            ]
+            with patch.object(manager, "list_long_term_memory_records", return_value=mock_records) as mock_list_records:
+                mock_response = {
+                    "successfulRecords": [{"memoryRecordId": "rec-1", "status": "SUCCEEDED"}],
+                    "failedRecords": [],
+                }
+                mock_client_instance.batch_delete_memory_records.return_value = mock_response
+
+                result = manager.delete_all_long_term_memories_in_namespace(namespace_path="test/namespace/")
+
+                assert len(result["successfulRecords"]) == 1
+                assert len(result["failedRecords"]) == 0
+                mock_list_records.assert_called_once_with(namespace_path="test/namespace/")
+
+                mock_client_instance.batch_delete_memory_records.assert_called_once_with(
+                    memoryId="testMemory-1234567890",
+                    records=[{"memoryRecordId": "rec-1"}],
+                )
+
     def test_delete_all_long_term_memories_in_namespace_empty(self):
         """Test delete_all_long_term_memories_in_namespace with no records."""
         with patch("boto3.Session") as mock_session_class:
